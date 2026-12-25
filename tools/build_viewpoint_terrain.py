@@ -1,4 +1,4 @@
-"""Rebuild the small KnoxMap-owned Java companion against ZombieBuddy.
+"""Rebuild the ViewpointTerrain companion JAR against ZombieBuddy.
 
     python tools/build_viewpoint_terrain.py <path-to-ZombieBuddy.jar>
 
@@ -20,7 +20,7 @@ OUTPUT = ROOT / "data" / "ViewpointTerrain.jar"
 def build(zombie_buddy: Path):
     if not zombie_buddy.is_file():
         raise FileNotFoundError(zombie_buddy)
-    with TemporaryDirectory(prefix="knoxmap-terrain-") as temp:
+    with TemporaryDirectory(prefix="viewpoint-terrain-") as temp:
         classes = Path(temp)
         subprocess.run(["javac", "--release", "17", "-cp", str(zombie_buddy), "-d", str(classes),
                         *(str(path) for path in sorted(SOURCE.glob("*.java")))], check=True)

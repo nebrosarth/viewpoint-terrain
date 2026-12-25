@@ -8,9 +8,9 @@ import java.util.*;
 
 /** Supplies map-local elevation and ground classes to Viewpoint's relief fitter. */
 public final class Bridge {
-    public static final String FILE = "knoxmap-heights.bin";
-    public static final String BAKED = "knoxmap-relief.bin";
-    private static final String DECKS = "knoxmap-bridges.bin";
+    public static final String FILE = "viewpoint-heights.bin";
+    public static final String BAKED = "viewpoint-relief.bin";
+    private static final String DECKS = "viewpoint-bridges.bin";
     private static final ThreadLocal<List<Path>> DECK_FILES = new ThreadLocal<>();
     private static volatile Map<Long, BitSet> crossings = Map.of();
     private static final ThreadLocal<Path> PACKAGED = new ThreadLocal<>();
@@ -99,7 +99,7 @@ public final class Bridge {
             List<Path> paths = files(headers);
             if (paths.isEmpty()) return original;
             MessageDigest hash = MessageDigest.getInstance("SHA-256");
-            hash.update("KnoxMap terrain fitter v4".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            hash.update("Viewpoint terrain fitter v4".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             Map<Long, BitSet> blocks = new HashMap<>();
             Set<Path> directories = new HashSet<>();
             for (Path path : paths) {
@@ -320,7 +320,7 @@ public final class Bridge {
             FITTING.set(terrains);
             DECK_FILES.set(paths.stream().map(p -> p.resolveSibling(DECKS))
                     .filter(Files::isRegularFile).toList());
-            log("Viewpoint fitting grid " + width + "x" + height + ", " + terrains.size() + " KnoxMap map(s)");
+            log("Viewpoint fitting grid " + width + "x" + height + ", " + terrains.size() + " map(s)");
             return new Object[]{result, directory, headers};
         } catch (Exception ex) {
             FITTING.remove();
@@ -474,11 +474,11 @@ public final class Bridge {
             Field height = settings.getDeclaredField("HEIGHT");
             height.setAccessible(true);
             heightSetting = height.get(null);
-            log("KnoxMap relief height multiplier x2 enabled");
+            log("Relief height multiplier x2 enabled");
         } catch (ReflectiveOperationException ex) {
             log("Cannot apply height multiplier: " + ex);
         }
     }
 
-    public static void log(String message) { System.out.println("[KnoxMapTerrain] " + message); }
+    public static void log(String message) { System.out.println("[ViewpointTerrain] " + message); }
 }

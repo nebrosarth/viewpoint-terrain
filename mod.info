@@ -1,6 +1,6 @@
 name=Viewpoint Terrain
 id=ViewpointTerrain
-description=Real-world relief for generated KnoxMap maps using Viewpoint terrain.
+description=Real-world relief for generated maps using Viewpoint terrain.
 modversion=0.3.0
 versionMin=42.22
 versionMax=42.23
