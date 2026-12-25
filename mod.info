@@ -1,5 +1,5 @@
-name=KnoxMap Viewpoint Terrain
-id=KnoxMapViewpointTerrain
+name=Viewpoint Terrain
+id=ViewpointTerrain
 description=Real-world relief for generated KnoxMap maps using Viewpoint terrain.
 modversion=0.3.0
 versionMin=42.22
@@ -7,5 +7,5 @@ versionMax=42.23
 require=\ZombieBuddy,\Viewpoint
 loadModAfter=Viewpoint,ViewpointRollingHills
 ZBVersionMin=2.3.0
-javaJarFile=media/java/client/KnoxMapViewpointTerrain.jar
-javaPkgName=knoxmap.terrain
+javaJarFile=media/java/client/ViewpointTerrain.jar
+javaPkgName=viewpoint.terrain

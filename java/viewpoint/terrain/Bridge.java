@@ -1,4 +1,4 @@
-package knoxmap.terrain;
+package viewpoint.terrain;
 
 import java.io.*;
 import java.lang.reflect.*;

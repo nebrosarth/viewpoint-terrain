@@ -1,4 +1,4 @@
-# KnoxMapViewpointTerrain
+# ViewpointTerrain
 
 Runtime-компаньон для сгенерированных карт **KnoxMap**: даёт им реальный рельеф
 через мод **Viewpoint**. Отдельный Java-мод (JAR), который патчит Viewpoint
@@ -22,9 +22,9 @@ Runtime-компаньон для сгенерированных карт **Knox
 
 | Путь | Что |
 |---|---|
-| `java/knoxmap/terrain/{Bake,Bridge,Patches}.java` | исходник companion'а |
+| `java/viewpoint/terrain/{Bake,Bridge,Patches}.java` | исходник companion'а |
 | `tools/build_viewpoint_terrain.py` | сборка JAR (только stdlib) |
-| `data/KnoxMapViewpointTerrain.jar` | готовый артефакт |
+| `data/ViewpointTerrain.jar` | готовый артефакт |
 | `mod.info` | шаблон манифеста мода |
 
 ## Сборка
@@ -35,22 +35,22 @@ Runtime-компаньон для сгенерированных карт **Knox
 python tools/build_viewpoint_terrain.py <путь-к-ZombieBuddy.jar>
 ```
 
-На выходе — `data/KnoxMapViewpointTerrain.jar`. Сторонних классов в JAR нет.
+На выходе — `data/ViewpointTerrain.jar`. Сторонних классов в JAR нет.
 
 > Примечание: в `tools/build_viewpoint_terrain.py` константы `SOURCE`/`OUTPUT`
-> поправлены под структуру этого репозитория (`java/knoxmap/terrain`, `data/`).
+> поправлены под структуру этого репозитория (`java/viewpoint/terrain`, `data/`).
 > В исходном KnoxMap они вели на `java/viewpoint-terrain/...` и
 > `knoxbuild/data/...`. Логика сборки не изменена.
 
 ## Установка
 
-В `Zomboid/mods/KnoxMapViewpointTerrain/`:
+В `Zomboid/mods/ViewpointTerrain/`:
 
 ```
 mod.info                                   ← шаблон из корня репозитория
 42/mod.info
 common/mod.info
-42/media/java/client/KnoxMapViewpointTerrain.jar
+42/media/java/client/ViewpointTerrain.jar
 ```
 
 `mod.info` пишется в три папки (корень / `42` / `common`), JAR — в
