@@ -91,14 +91,40 @@ public final class Patches {
         }
     }
 
+    @Patch(className="viewpoint.world.WorldMesher", methodName="gather")
+    public static class LoadedSpans {
+        @Advice.OnMethodExit(suppress=Exception.class)
+        public static void exit(@Advice.Argument(0) Object chunk, @Advice.Argument(1) int level,
+                                @Advice.Argument(4) boolean packs, @Advice.Return Object recipe) throws ReflectiveOperationException {
+            if (level == 0 && !packs && recipe != null)
+                DistantBridges.loaded(recipe, chunk);
+        }
+    }
+
+    // ShellJobs passes the lot cell to mesh(), but ground() sees only
+    // the 0..3 page indices within that cell. Workers build pages in parallel.
+    @Patch(className="viewpoint.far.ShellMesher", methodName="mesh")
+    public static class ShellCell {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.Argument(0) int cellX, @Advice.Argument(1) int cellY) {
+            DistantBridges.enterCell(cellX, cellY);
+        }
+
+        @Advice.OnMethodExit(onThrowable=Throwable.class)
+        public static void exit() {
+            DistantBridges.leaveCell();
+        }
+    }
+
     @Patch(className="viewpoint.far.ShellMesher", methodName="ground")
     public static class RiverSurface {
         @Advice.OnMethodExit(suppress=Exception.class)
         public static void exit(@Advice.Argument(0) Object recipe, @Advice.Argument(2) int blockX,
                                 @Advice.Argument(3) int blockY) {
-            Bridge.riverSurface(recipe, blockX, blockY);
+            DistantBridges.shell(recipe, blockX, blockY);
         }
     }
+
 
     @Patch(className="viewpoint.far.ReliefGround", methodName="read")
     public static class Ground {

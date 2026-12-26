@@ -94,9 +94,10 @@ public final class Bridge {
     /** Invalidate Viewpoint's own baked relief when our per-map input changes. */
     public static long digest(long original, List<?> headers) {
         PACKAGED.remove();
-        crossings = Map.of();
         try {
             List<Path> paths = files(headers);
+            // Viewpoint also fingerprints vanilla directories during play.
+            // Only a terrain source can replace the active set of spans.
             if (paths.isEmpty()) return original;
             MessageDigest hash = MessageDigest.getInstance("SHA-256");
             hash.update("Viewpoint terrain fitter v4".getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -128,6 +129,7 @@ public final class Bridge {
                 hashFile(hash, path);
             }
             crossings = blocks;
+            DistantBridges.load(paths);
             long value = java.nio.ByteBuffer.wrap(hash.digest()).getLong();
             if (paths.size() == 1) {
                 Path baked = paths.get(0).resolveSibling(BAKED);
@@ -174,7 +176,7 @@ public final class Bridge {
 
     // DeckWater supplies the near mesh. Extend the same water plane into
     // shell pages, where the asphalt hides the river in the ground bitmap.
-    public static void riverSurface(Object recipe, int blockX, int blockY) {
+    public static void riverSurface(Object recipe, int blockX, int blockY, int originX, int originY) {
         BitSet cells = crossings.get(blockKey(blockX, blockY));
         if (cells == null) return;
         try {
@@ -206,7 +208,7 @@ public final class Bridge {
                 float deck = (float)ground.invoke(grid, (double)x, (double)y);
                 float river = (float)surface.invoke(grid, (double)x, (double)y);
                 if (deck - river >= .25f)
-                    place.invoke(null, recipe, page, mesh, uv, x, y, 0f, 2052);
+                    place.invoke(null, recipe, page, mesh, uv, x - originX, y - originY, 0f, 2052);
             }
         } catch (ReflectiveOperationException ex) {
             log("Cannot draw river under distant deck: " + ex);
