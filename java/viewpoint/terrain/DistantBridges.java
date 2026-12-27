@@ -23,11 +23,13 @@ public final class DistantBridges {
 
     // Loaded chunks mask the distant shell even outside the model pack ring.
     // The local recipe uses coordinates relative to the 8-square chunk.
-    public static void loaded(Object recipe, Object chunk) throws ReflectiveOperationException {
+    public static void loaded(Object recipe, Object chunk, boolean packs) throws ReflectiveOperationException {
         Map<Long,List<Beam>> chunks = loadedChunks;
-        if (chunks.isEmpty()) return;
+        if (!Bridge.hasDecks() && (packs || chunks.isEmpty())) return;
         Class<?> type = chunk.getClass();
         int x = type.getField("wx").getInt(chunk), y = type.getField("wy").getInt(chunk);
+        Bridge.underpass(recipe, x * 8, y * 8, 8, x * 8, y * 8);
+        if (packs) return;
         List<Beam> beams = chunks.get(key(x,y));
         if (beams != null) emit(recipe, beams, x*8, y*8, firstChunk, "loaded");
     }

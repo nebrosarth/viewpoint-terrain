@@ -91,13 +91,40 @@ public final class Patches {
         }
     }
 
+    @Patch(className="viewpoint.platform.Shaders", methodName="read")
+    public static class RiverShaders {
+        @Advice.OnMethodExit(suppress=Exception.class)
+        public static void exit(@Advice.Argument(0) String file, @Advice.Return(readOnly=false) String source) {
+            source = BridgeWater.patch(file, source);
+        }
+    }
+
+    @Patch(className="viewpoint.render.FarRelief", methodName="apply")
+    public static class RiverUniform {
+        @Advice.OnMethodExit(suppress=Exception.class)
+        public static void exit(@Advice.Argument(0) Object program) throws ReflectiveOperationException {
+            BridgeWater.configure(program);
+        }
+    }
+
+    // The grass compute program is active when Viewpoint starts its distance bands.
+    @Patch(className="viewpoint.render.GrassPass", methodName="bands")
+    public static class GrassBanks {
+        @Advice.OnMethodEnter(suppress=Exception.class)
+        public static void enter(@Advice.This(optional=true) Object pass, @Advice.AllArguments Object[] args)
+                throws Exception {
+            if (pass != null && args.length == 4)
+                Bridge.grassBanks(pass, (int)args[0], (double)args[2], (double)args[3]);
+        }
+    }
+
     @Patch(className="viewpoint.world.WorldMesher", methodName="gather")
     public static class LoadedSpans {
         @Advice.OnMethodExit(suppress=Exception.class)
         public static void exit(@Advice.Argument(0) Object chunk, @Advice.Argument(1) int level,
                                 @Advice.Argument(4) boolean packs, @Advice.Return Object recipe) throws ReflectiveOperationException {
-            if (level == 0 && !packs && recipe != null)
-                DistantBridges.loaded(recipe, chunk);
+            if (level == 0 && recipe != null)
+                DistantBridges.loaded(recipe, chunk, packs);
         }
     }
 

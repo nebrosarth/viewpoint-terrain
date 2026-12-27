@@ -3,6 +3,8 @@ package viewpoint.terrain;
 import java.io.*;
 import java.lang.reflect.*;
 import java.nio.file.*;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.security.MessageDigest;
 import java.util.*;
 
@@ -12,6 +14,7 @@ public final class Bridge {
     public static final String BAKED = "viewpoint-relief.bin";
     private static final String DECKS = "viewpoint-bridges.bin";
     private static final ThreadLocal<List<Path>> DECK_FILES = new ThreadLocal<>();
+    private static volatile Map<Long, BitSet> shoulders = Map.of();
     private static volatile Map<Long, BitSet> crossings = Map.of();
     private static final ThreadLocal<Path> PACKAGED = new ThreadLocal<>();
     private static final int GRID_STEP = 4;
@@ -72,7 +75,7 @@ public final class Bridge {
             float fx = (float)(px - ix), fy = (float)(py - iy);
             int i = iy * nx + ix;
             return (heights[i] * (1-fx) + heights[i+1] * fx) * (1-fy)
-                 + (heights[i+nx] * (1-fx) + heights[i+nx+1] * fx) * fy;
+                + (heights[i+nx] * (1-fx) + heights[i+nx+1] * fx) * fy;
         }
     }
 
@@ -128,7 +131,13 @@ public final class Bridge {
                 hash.update(path.getFileName().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 hashFile(hash, path);
             }
-            crossings = blocks;
+            Map<Long, BitSet> banks = new HashMap<>();
+             for (Path dir : directories) indexShoulders(dir, blocks, banks);
+            banksByPage = new java.util.concurrent.ConcurrentHashMap<>();
+            grassReported.set(false);
+             shoulders = banks;
+             crossings = blocks;
+            BridgeWater.index(blocks.keySet());
             DistantBridges.load(paths);
             long value = java.nio.ByteBuffer.wrap(hash.digest()).getLong();
             if (paths.size() == 1) {
@@ -174,24 +183,260 @@ public final class Bridge {
         }
     }
 
-    // DeckWater supplies the near mesh. Extend the same water plane into
-    // shell pages, where the asphalt hides the river in the ground bitmap.
+    // Relief marks water in four-square blocks and deliberately extends it
+     // under the road. Retain the one-square grass outline from the lotpack.
+     private static void indexShoulders(Path dir, Map<Long, BitSet> blocks, Map<Long, BitSet> banks) {
+         Set<String> visited = new HashSet<>();
+         for (long key : blocks.keySet()) {
+             int cellX = (int)(key >> 32) >> 2, cellY = (int)key >> 2;
+             String cell = cellX + "_" + cellY;
+             if (!visited.add(cell)) continue;
+             Path pack = dir.resolve("world_" + cell + ".lotpack");
+             Path header = dir.resolve(cell + ".lotheader");
+             if (!Files.isRegularFile(pack) || !Files.isRegularFile(header)) continue;
+             try (RandomAccessFile in = new RandomAccessFile(header.toFile(), "r")) {
+                 if (in.readInt() != 0x4c4f5448 || Integer.reverseBytes(in.readInt()) != 1) continue;
+                 int count = Integer.reverseBytes(in.readInt());
+                 if (count < 0 || count > 1000000) continue;
+                 BitSet grass = new BitSet(count);
+                 for (int i = 0; i < count; i++) {
+                     String name = in.readLine();
+                     if (name == null) throw new EOFException();
+                     if (name.startsWith("blends_natural_01_")) grass.set(i);
+                 }
+                 in.skipBytes(8);
+                 int level = -Integer.reverseBytes(in.readInt());
+                 if (level < 0 || level > 32 || grass.isEmpty()) continue;
+                 ByteBuffer data = ByteBuffer.wrap(Files.readAllBytes(pack)).order(ByteOrder.LITTLE_ENDIAN);
+                 if (data.getInt() != 0x50544f4c || data.getInt() != 1 || data.getInt() != 1024) continue;
+                 for (int chunk = 0; chunk < 1024; chunk++) {
+                     int x = cellX * 256 + chunk / 32 * 8, y = cellY * 256 + chunk % 32 * 8;
+                     long block = blockKey(x >> 6, y >> 6);
+                     BitSet cells = blocks.get(block);
+                     if (cells == null) continue;
+                     data.position(Math.toIntExact(data.getLong(12 + chunk * 8)));
+                     for (int k = 0; k < (level + 1) * 64; ) {
+                         int n = data.getInt();
+                         if (n == -1) {
+                             int skip = data.getInt();
+                             if (skip <= 0 || skip > 4096) throw new IOException("Invalid empty lot run");
+                             k += skip;
+                             continue;
+                         }
+                         if (n < 1 || n > data.remaining() / 4) throw new IOException("Invalid lot stack");
+                         int bit = ((y & 63) + k % 8) * 64 + (x & 63) + (k % 64) / 8;
+                         if (k >= level * 64 && cells.get(bit) && n > 1 && grass.get(data.getInt(data.position() + 4)))
+                             banks.computeIfAbsent(block, ignored -> new BitSet(4096)).set(bit);
+                         data.position(data.position() + n * 4);
+                         k++;
+                     }
+                 }
+             } catch (IOException | RuntimeException ex) {
+                 log("Cannot read bridge shoulder " + pack + ": " + ex);
+             }
+         }
+     }
+
+     private static boolean riverTile(Object grid, Method wet, double x, double y)
+             throws ReflectiveOperationException {
+         int tx = (int)Math.floor(x), ty = (int)Math.floor(y);
+         BitSet grass = shoulders.get(blockKey(tx >> 6, ty >> 6));
+         return (grass == null || !grass.get((ty & 63) * 64 + (tx & 63))) && (boolean)wet.invoke(grid, x, y);
+     }
+
+     static boolean hasDecks() { return !crossings.isEmpty(); }
+
+    // Loaded chunks have native DeckWater. Shell pages need both surfaces.
     public static void riverSurface(Object recipe, int blockX, int blockY, int originX, int originY) {
-        BitSet cells = crossings.get(blockKey(blockX, blockY));
+        underpass(recipe, blockX * 64, blockY * 64, 64, originX, originY);
+    }
+
+    private record Floor(Object page, Object uv) {
+        static Floor from(Map<?, ?> tiles, Method classify, String name) throws ReflectiveOperationException {
+            // FarTiles.byName is a lazy cache. The loaded chunks may be built
+            // before a distant page has encountered this particular grass.
+            Object tile = tiles.get(name);
+            if (tile == null) tile = classify.invoke(null, name);
+            if (tile == null) throw new IllegalStateException("Missing tile " + name);
+            Object page = field(tile, "page").get(tile), uv = field(tile, "map").get(tile);
+            if (page == null || uv == null) throw new IllegalStateException("Missing atlas for " + name);
+            return new Floor(page, uv);
+        }
+    }
+
+    // One curved strip per dry tile edge facing the river. Each edge has
+    // exactly one owner even if the facing tile is in a different mesh page.
+    private static final int[][] SIDES = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+
+    // Fit a smooth slope to the raster shoreline in world coordinates.
+    // Neighbouring chunks share a corner even across page boundaries.
+    private record Lip(int x, int y, float nx, float ny, float run) {}
+
+    private static Lip bankCorner(Map<Long, Lip> corners, Object grid, Method wet,
+                                   Method ground, Method surface, int x, int y)
+            throws ReflectiveOperationException {
+        long key = blockKey(x, y);
+        Lip old = corners.get(key);
+        if (old != null) return old;
+        double balance = 0, nx = 0, ny = 0;
+        final int radius = 18;
+        for (int j = -radius; j < radius; j++) {
+            for (int i = -radius; i < radius; i++) {
+                double dx = i + .5, dy = j + .5;
+                double d2 = dx * dx + dy * dy;
+                if (d2 >= radius * radius) continue;
+                double w = 1 - d2 / (radius * radius);
+                double weight = w * w * w;
+                double sign = riverTile(grid, wet, x + dx, y + dy) ? 1 : -1;
+                // The gradient of the filtered mask points out to the river.
+                nx += sign * dx * weight;
+                ny += sign * dy * weight;
+                balance += sign * weight * w;
+            }
+        }
+        double length = Math.hypot(nx, ny);
+        if (length < 1e-5) return new Lip(x, y, 0, 0, 0);
+        // Project the corner onto the zero contour of the smoothed mask.
+        double shift = Math.max(-2.5, Math.min(2.5, -balance * radius * radius / (8 * length)));
+        double cx = x + shift * nx / length, cy = y + shift * ny / length;
+        float drop = (float)ground.invoke(grid, cx, cy) - (float)surface.invoke(grid, cx, cy);
+        float run = Math.min(7f, Math.max(0, drop * .48f));
+        // A dry square across the channel limits the slope's reach.
+        for (int step = 3; step <= Math.ceil(run * 2); step++) {
+            if (!riverTile(grid, wet, cx + nx / length * step, cy + ny / length * step)) {
+                run = Math.min(run, (step - 1) * .45f);
+                break;
+            }
+        }
+        // Apply the contour correction at the foot only. The crest must
+         // follow the actual outer edge, including the grassy shoulders.
+         Lip lip = new Lip(x, y, (float)(nx / length), (float)(ny / length),
+                 Math.max(0f, run + .8f * (float)shift));
+         corners.put(key, lip);
+        return lip;
+    }
+
+    private static final int BANK_ROWS = 8;
+
+    private static final java.util.concurrent.atomic.AtomicBoolean grassReported = new java.util.concurrent.atomic.AtomicBoolean();
+    private record Edge(Lip first, Lip last, int grassX, int grassY) {}
+
+    // Beneath the roadway the square above the slope is asphalt. Borrow
+    // the closest actual grassy shoulder, even across a page boundary.
+    private static Edge plantedEdge(Lip first, Lip last, int x, int y) {
+        int best = 16 * 16 + 1;
+        Edge edge = null;
+        for (int dy = -16; dy <= 16; dy++) {
+            for (int dx = -16; dx <= 16; dx++) {
+                int distance = dx * dx + dy * dy;
+                if (distance >= best) continue;
+                int tx = x + dx, ty = y + dy;
+                BitSet grass = shoulders.get(blockKey(tx >> 6, ty >> 6));
+                if (grass != null && grass.get((ty & 63) * 64 + (tx & 63))) {
+                    best = distance;
+                    edge = new Edge(first, last, tx, ty);
+                    if (best == 0) return edge;
+                }
+            }
+        }
+        return edge;
+    }
+
+    private static volatile Map<Long, Map<Long, Edge>> banksByPage = new java.util.concurrent.ConcurrentHashMap<>();
+
+    // Send only the nearby slope edges to the native grass pass. A pair of
+    // endpoints encodes the same crest and horizontal reach as the wall.
+    public static void grassBanks(Object pass, int reach, double x, double y) throws ReflectiveOperationException {
+        Object program = field(pass, "blades").get(pass);
+        Class<?> type = program.getClass();
+        Method location = type.getMethod("location", String.class);
+        if (!(boolean)type.getMethod("has", String.class).invoke(program, "uKnoxEdges")) return;
+        int start = (int)location.invoke(program, "uKnoxLips[0]");
+        if (start < 0) return;
+        float[] lips = new float[96 * 12];
+        int used = 0;
+        var pages = banksByPage;
+        int range = reach + 10;
+        for (int bx = (int)(x - range) >> 6; bx <= (int)(x + range) >> 6; bx++) {
+            for (int by = (int)(y - range) >> 6; by <= (int)(y + range) >> 6; by++) {
+                Map<Long, Edge> page = pages.get(blockKey(bx, by));
+                if (page == null) continue;
+                for (Edge edge : page.values()) {
+                    if (Math.hypot(edge.first.x - x, edge.first.y - y) > range || used == lips.length) continue;
+                    for (Lip lip : List.of(edge.first, edge.last)) {
+                        lips[used++] = lip.x;
+                        lips[used++] = lip.y;
+                        lips[used++] = lip.nx * lip.run;
+                        lips[used++] = lip.ny * lip.run;
+                    }
+                    lips[used++] = edge.grassX;
+                    lips[used++] = edge.grassY;
+                    lips[used++] = 0;
+                    lips[used++] = 0;
+                }
+            }
+        }
+        if (used > 0) {
+            Class<?> gl = type.getClassLoader().loadClass("org.lwjgl.opengl.GL20");
+            gl.getMethod("glUniform4fv", int.class, float[].class).invoke(null, start, Arrays.copyOf(lips, used));
+        }
+         type.getMethod("set", String.class, float.class).invoke(program, "uKnoxEdges", used / 12f);
+         if (used > 0 && grassReported.compareAndSet(false, true))
+             log("Native bridge grass: " + used / 12 + " slope edges at " + (int)x + "," + (int)y);
+    }
+
+    private static Object bankWall(Object floor, Lip first, Lip last, float x, float y)
+            throws ReflectiveOperationException {
+        int panels = BANK_ROWS;
+        Class<?> mesh = floor.getClass();
+        float[] tile = (float[])mesh.getField("data").get(floor);
+        // The shell cooker retains triangle vertices 0,1,2,5 as a quad.
+        // Reverse the winding around corner 0 so both faces keep four corners.
+        int[] triangles = {0, 1, 2, 0, 2, 3};
+        float[] data = new float[panels * 2 * triangles.length * 8];
+        int offset = 0;
+        for (int row = 0; row < panels; row++) {
+            for (int face = 1; face >= -1; face -= 2) {
+                for (int index : triangles) {
+                    int corner = (face * index) & 3;
+                    int u = corner == 1 || corner == 2 ? 1 : 0;
+                    int v = corner < 2 ? 0 : 1;
+                    Lip lip = u == 0 ? first : last;
+                    float t = (row + v) / (float)BANK_ROWS;
+                    float reach = lip.run * t * (1.35f - .35f * t);
+                    data[offset++] = lip.x - x + reach * lip.nx;
+                    data[offset++] = -t;
+                    data[offset++] = lip.y - y + reach * lip.ny;
+                    int texel = (corner == 3 ? 5 : corner) * 8;
+                     data[offset++] = tile[texel + 3];
+                     data[offset++] = tile[texel + 4];
+                     // Preserve the slope in the normal so the shader can
+                     // recover the same crest for every row of this strip.
+                    float slope = lip.run / 15f;
+                    float scale = face / (float)Math.sqrt(1 + slope * slope);
+                    data[offset++] = -scale * lip.nx;
+                    data[offset++] = scale * slope;
+                    data[offset++] = -scale * lip.ny;
+                }
+            }
+        }
+        var constructor = mesh.getDeclaredConstructor(float[].class);
+        constructor.setAccessible(true);
+        return constructor.newInstance((Object)data);
+    }
+
+    public static void underpass(Object recipe, int sx, int sy, int size, int originX, int originY) {
+        BitSet cells = crossings.get(blockKey(sx >> 6, sy >> 6));
         if (cells == null) return;
         try {
             ClassLoader loader = recipe.getClass().getClassLoader();
-            Class<?> relief = loader.loadClass("viewpoint.render.FarRelief");
-            Object grid = relief.getMethod("walls").invoke(null);
+            Object grid = loader.loadClass("viewpoint.render.FarRelief").getMethod("walls").invoke(null);
             if (grid == null) return;
-            Class<?> tiles = loader.loadClass("viewpoint.far.FarTiles");
-            Method lookup = tiles.getDeclaredMethod("byName");
+            Method lookup = loader.loadClass("viewpoint.far.FarTiles").getDeclaredMethod("byName");
             lookup.setAccessible(true);
-            Object water = ((Map<?, ?>)lookup.invoke(null)).get("blends_natural_02_0");
-            if (water == null) return;
-            Object page = field(water, "page").get(water);
-            Object uv = field(water, "map").get(water);
-            if (page == null || uv == null) return;
+            Map<?, ?> tiles = (Map<?, ?>)lookup.invoke(null);
+            Method classify = loader.loadClass("viewpoint.far.FarTiles").getDeclaredMethod("classify", String.class);
+            classify.setAccessible(true);
             Method floor = loader.loadClass("viewpoint.world.TileMeshes").getDeclaredMethod("floorMesh");
             floor.setAccessible(true);
             Object mesh = floor.invoke(null);
@@ -202,16 +447,56 @@ public final class Bridge {
             Method place = recipe.getClass().getMethod("place", recipe.getClass(),
                     loader.loadClass("zombie.core.textures.TextureID"), loader.loadClass("viewpoint.world.TileMesh"),
                     float[].class, float.class, float.class, float.class, int.class);
-            for (int i = cells.nextSetBit(0); i >= 0; i = cells.nextSetBit(i + 1)) {
-                float x = blockX * 64 + (i & 63) + .5f, y = blockY * 64 + (i >> 6) + .5f;
-                if (!(boolean)wet.invoke(grid, (double)x, (double)y)) continue;
-                float deck = (float)ground.invoke(grid, (double)x, (double)y);
-                float river = (float)surface.invoke(grid, (double)x, (double)y);
-                if (deck - river >= .25f)
-                    place.invoke(null, recipe, page, mesh, uv, x - originX, y - originY, 0f, 2052);
+            int rivers = 0, banks = 0, faces = 0;
+            Map<Long, Lip> corners = new HashMap<>();
+            Floor water = null, grass = null;
+            Map<Long, Edge> edges = new HashMap<>();
+            for (int row = 0; row < size; row++) {
+                int start = ((sy + row) & 63) * 64 + (sx & 63);
+                for (int i = cells.nextSetBit(start); i >= 0 && i < start + size; i = cells.nextSetBit(i + 1)) {
+                    double x = sx + (i - start) + .5, y = sy + row + .5;
+                    boolean submerged = riverTile(grid, wet, x, y);
+                    if (submerged && size == 8) continue;
+                    float deck = (float)ground.invoke(grid, x, y);
+                    float river = (float)surface.invoke(grid, x, y);
+                    if (deck - river < .25f) continue;
+                    if (submerged) {
+                        if (water == null) water = Floor.from(tiles, classify, "blends_natural_02_0");
+                        place.invoke(null, recipe, water.page, mesh, water.uv, (float)x - originX,
+                                (float)y - originY, 0f, 2052 | BridgeWater.RIVER);
+                        rivers++;
+                    } else {
+                        if (grass == null) grass = Floor.from(tiles, classify, "blends_natural_01_16");
+                        place.invoke(null, recipe, grass.page, mesh, grass.uv, (float)x - originX,
+                                (float)y - originY, 0f, 4 | BridgeWater.BANK);
+                        banks++;
+                        for (int side = 0; side < SIDES.length; side++) {
+                            int dx = SIDES[side][0], dy = SIDES[side][1];
+                            if (!riverTile(grid, wet, x + dx, y + dy)) continue;
+                            int cx = (int)(x + .5 * dx + .5 * dy);
+                            int cy = (int)(y + .5 * dy - .5 * dx);
+                            Lip first = bankCorner(corners, grid, wet, ground, surface, cx, cy);
+                            Lip last = bankCorner(corners, grid, wet, ground, surface, cx - dy, cy + dx);
+                            Object wall = bankWall(mesh, first, last, (float)x, (float)y);
+                            place.invoke(null, recipe, grass.page, wall, grass.uv, (float)x - originX,
+                                    (float)y - originY, 0f, BridgeWater.WALL);
+                            faces++;
+                            if (deck - river >= 3f) {
+                                Edge edge = plantedEdge(first, last, (int)x, (int)y);
+                                if (edge != null) edges.put(blockKey((int)x * 4 + side, (int)y), edge);
+                            }
+                        }
+                    }
+                }
             }
-        } catch (ReflectiveOperationException ex) {
-            log("Cannot draw river under distant deck: " + ex);
+            if (!edges.isEmpty()) {
+                banksByPage.computeIfAbsent(blockKey(sx >> 6, sy >> 6),
+                        ignored -> new java.util.concurrent.ConcurrentHashMap<>()).putAll(edges);
+            }
+            BridgeWater.reportSurface(rivers, banks);
+            BridgeWater.reportFace(faces, sx, sy, size);
+        } catch (ReflectiveOperationException | IllegalStateException ex) {
+            BridgeWater.reportMissing("Cannot draw surface under bridge: " + ex);
         }
     }
 
@@ -334,7 +619,7 @@ public final class Bridge {
     public static void end() { FITTING.remove(); }
 
     /** Apply after Viewpoint smooths roads and lakes. Its separate water field
-     * stays flat and the camera and vehicles use the same lift as the road. */
+    * stays flat and the camera and vehicles use the same lift as the road. */
     public static void liftDecks(Object grid) throws ReflectiveOperationException, IOException {
         List<Path> paths = DECK_FILES.get();
         DECK_FILES.remove();
@@ -467,6 +752,8 @@ public final class Bridge {
     public static void prepareMode(List<?> headers) {
         heightSetting = null;
         if (files(headers).isEmpty()) {
+            crossings = Map.of();
+            BridgeWater.index(Set.of());
             restoreNativeHills();
             return;
         }
